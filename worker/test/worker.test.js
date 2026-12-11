@@ -243,3 +243,13 @@ test("pedido do HUB: app desconhecido é recusado e a validação é a mesma", a
   assert.equal((await post(env, "/solicitar", { ...PEDIDO, app: "hub", email: "sem-arroba" })).status, 400);
   assert.equal((await post(env, "/solicitar", { ...PEDIDO, app: "HUB" })).status, 201);
 });
+
+test("GET / mostra a versão com CORS só para a origem do app (o HUB confere antes de pedir)", async () => {
+  const env = novoEnv();
+  const ok = await handle(new Request("https://x/", { method: "GET", headers: { Origin: ORIGEM } }), env);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("Access-Control-Allow-Origin"), ORIGEM);
+  assert.deepEqual(await ok.json(), { servico: "problemas-sistemicos-caixa", versao: "2.2.0" });
+  const fora = await handle(new Request("https://x/", { method: "GET", headers: { Origin: "https://outro.exemplo" } }), env);
+  assert.equal(fora.headers.get("Access-Control-Allow-Origin"), null);
+});

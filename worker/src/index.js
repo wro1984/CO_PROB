@@ -330,7 +330,8 @@ export async function handle(request, env) {
       throw new Erro(404, "Rota não encontrada.");
     }
 
-    if (pathname === "/" && request.method === "GET") return json({ servico: "problemas-sistemicos-caixa", versao: VERSAO });
+    // sem dado nenhum; com CORS para o HUB conferir a versão da caixa antes de aceitar pedidos (precisa ser 2.2.0 ou mais nova)
+    if (pathname === "/" && request.method === "GET") return json({ servico: "problemas-sistemicos-caixa", versao: VERSAO }, 200, c);
     throw new Erro(404, "Rota não encontrada.");
   } catch (e) {
     if (e instanceof Erro) return json({ erro: e.message }, e.status, c);
