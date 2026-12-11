@@ -139,7 +139,7 @@ test("rotas do MAPI exigem a chave (inclusive as de push)", async () => {
   assert.equal((await admin(env, "POST", "/admin/decisao", { protocolo: "PS-NADA", status: "aprovado" })).status, 404);
   assert.equal((await admin(env, "POST", "/admin/decisao", { protocolo: "PS-NADA", status: "qualquer" })).status, 400);
   const ping = await (await admin(env, "GET", "/admin/ping")).json();
-  assert.deepEqual([ping.ok, ping.total, ping.novos, ping.push_novas, ping.versao], [true, 0, 0, 0, "2.1.0"]);
+  assert.deepEqual([ping.ok, ping.total, ping.novos, ping.push_novas, ping.versao], [true, 0, 0, 0, "2.2.0"]);
 });
 
 test("CORS: só a origem do app; as rotas do MAPI não têm CORS", async () => {
@@ -207,4 +207,39 @@ test("push: D1 sem a coluna extra (migração pendente) continua aceitando e ent
   const { inscricoes } = await (await admin(env, "GET", "/admin/push/novos")).json();
   assert.equal(inscricoes.length, 1);
   assert.equal(inscricoes[0].extra, undefined);
+});
+
+test("pedido do HUB: protocolo HUB-, cada app busca só os seus, ack e decisão pelo mesmo caminho", async () => {
+  const env = novoEnv();
+  const ps = await (await post(env, "/solicitar", PEDIDO)).json();
+  const resp = await post(env, "/solicitar", { ...PEDIDO, matricula: "b7654321", nome: "Beltrano da Silva", app: "hub" });
+  assert.equal(resp.status, 201);
+  const hub = await resp.json();
+  assert.match(ps.protocolo, /^PS-[A-Z2-9]{8}$/);
+  assert.match(hub.protocolo, /^HUB-[A-Z2-9]{8}$/);
+  // o Problemas Sistêmicos (sem app) nunca recebe o pedido do HUB, e o HUB só o dele
+  const dePs = (await (await admin(env, "GET", "/admin/novos")).json()).pedidos;
+  const doHub = (await (await admin(env, "GET", "/admin/novos?app=hub")).json()).pedidos;
+  assert.deepEqual(dePs.map((p) => p.protocolo), [ps.protocolo]);
+  assert.deepEqual(doHub.map((p) => p.protocolo), [hub.protocolo]);
+  assert.deepEqual([doHub[0].matricula, doHub[0].nome], ["B7654321", "Beltrano da Silva"]);
+  const ping = await (await admin(env, "GET", "/admin/ping")).json();
+  assert.deepEqual([ping.novos, ping.novos_hub, ping.total], [1, 1, 2]);
+  // ack apaga os dados pessoais, decisão chega a quem pediu
+  assert.equal((await (await admin(env, "POST", "/admin/ack", { protocolos: [hub.protocolo] })).json()).confirmados, 1);
+  assert.equal((await (await admin(env, "GET", "/admin/novos?app=hub")).json()).pedidos.length, 0);
+  assert.equal((await (await admin(env, "GET", "/admin/novos")).json()).pedidos.length, 1);          // o do PS segue lá
+  const linha = env.DB.raw.prepare("SELECT matricula, nome, email, justificativa FROM pedidos WHERE protocolo = ?").get(hub.protocolo);
+  assert.deepEqual([linha.matricula, linha.nome, linha.email, linha.justificativa], ["-", "-", null, null]);
+  assert.equal((await (await post(env, "/status", { protocolo: hub.protocolo, token: hub.token })).json()).status, "pendente");
+  assert.equal((await admin(env, "POST", "/admin/decisao", { protocolo: hub.protocolo, status: "aprovado", motivo: "Código enviado por e-mail" })).status, 200);
+  const st = await (await post(env, "/status", { protocolo: hub.protocolo, token: hub.token })).json();
+  assert.deepEqual([st.status, st.motivo], ["aprovado", "Código enviado por e-mail"]);
+});
+
+test("pedido do HUB: app desconhecido é recusado e a validação é a mesma", async () => {
+  const env = novoEnv();
+  assert.equal((await post(env, "/solicitar", { ...PEDIDO, app: "outro" })).status, 400);
+  assert.equal((await post(env, "/solicitar", { ...PEDIDO, app: "hub", email: "sem-arroba" })).status, 400);
+  assert.equal((await post(env, "/solicitar", { ...PEDIDO, app: "HUB" })).status, 201);
 });

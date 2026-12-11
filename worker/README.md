@@ -4,6 +4,8 @@ Recebe os **pedidos de acesso** e as **inscrições de aviso (push)** do app, pa
 conexões de fora). Não guarda dado de chamado nenhum. Visão geral e segurança: ver o `SIS_APP.md` do repositório do MAPI e o `LEIAME.md` daqui.
 
 Rotas: `POST /solicitar`, `POST /status`, `POST /push/inscrever` (app) e `/admin/*` (só o MAPI, com `MAPI_CHAVE`).
+A mesma caixa também recebe os **pedidos de acesso do HUB dos apps** (`POST /solicitar` com `"app": "hub"`, protocolo `HUB-XXXXXXXX`);
+`GET /admin/novos` devolve só os do Problemas Sistêmicos e `GET /admin/novos?app=hub` só os do HUB.
 Privacidade: matrícula, nome, e-mail e motivo ficam só até o MAPI confirmar o recebimento; o cron diário apaga pedidos com mais de 30 dias e
 inscrições com mais de 7. O IP nunca é gravado.
 
@@ -11,7 +13,7 @@ inscrições com mais de 7. O IP nunca é gravado.
 1. **Banco:** *Storage & Databases → D1 → Create database*, nome `problemas-sistemicos`. Na aba **Console**, rode o conteúdo de `schema-painel.sql`
    **um comando por vez** (o console junta as linhas; por isso este arquivo não tem comentários).
 2. **Worker:** *Compute → Workers & Pages → Create → Hello World*, nome à sua escolha (o endereço vira `https://<nome>.<subdominio>.workers.dev`).
-   **Edit code**, apague tudo, cole o `src/index.js` e **Deploy**. Abrir o endereço deve mostrar `{"servico":"problemas-sistemicos-caixa","versao":"2.1.0"}`.
+   **Edit code**, apague tudo, cole o `src/index.js` e **Deploy**. Abrir o endereço deve mostrar `{"servico":"problemas-sistemicos-caixa","versao":"2.2.0"}`.
 3. **Banco no Worker:** *Settings → Bindings → Add → D1 database*, variável **`DB`** (maiúsculas), banco `problemas-sistemicos`.
 4. **Variáveis** (*Settings → Variables and Secrets*):
 
@@ -39,6 +41,12 @@ Rode `ALTER TABLE pedidos ADD COLUMN email TEXT;` e o `CREATE TABLE ... push_ins
 1. No **D1** (console), rode: `ALTER TABLE push_inscricoes ADD COLUMN extra TEXT NOT NULL DEFAULT '';` (se disser "duplicate column", já estava feito).
 2. Cole o novo `src/index.js` e faça o **Deploy**. O endereço deve mostrar a versão `2.1.0`.
 3. Nada muda nas variáveis. Sem o passo 1, as inscrições **sem** `extra` (Problemas Sistêmicos, COE, Checklist) seguem funcionando; só as da Sustentação, que levam `extra`, falham até a migração.
+
+## Atualizar para a 2.2.0 (pedidos de acesso do HUB)
+1. **Não há migração no D1**: a separação entre os pedidos do HUB e os do Problemas Sistêmicos é pelo prefixo do protocolo (`HUB-` × `PS-`).
+2. Cole o novo `src/index.js` e faça o **Deploy**. O endereço deve mostrar a versão `2.2.0`.
+3. Nada muda nas variáveis. Quem não manda `app` (Problemas Sistêmicos, COE, Checklist, Sustentação) continua igual e **nunca** recebe pedidos do HUB.
+4. Para o HUB usar esta caixa: no `.env` do MAPI, `HUB_CAIXA_URL` e `HUB_CAIXA_CHAVE` (vazios = usa os `SIS_APP_CAIXA_*`); no HUB (`config.js`), o endereço da caixa.
 
 ## Testes
 `npm install && npm test` (Node 22+; usa um SQLite em memória no lugar do D1). Rodar local de ponta a ponta:

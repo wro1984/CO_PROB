@@ -6,12 +6,15 @@
  * Nada é aberto no MAPI. A caixa não guarda dado de chamado nenhum.
  *
  * Rotas públicas (o app):
- *   POST /solicitar      {matricula, nome, email, justificativa?}          -> {protocolo, token}
+ *   POST /solicitar      {matricula, nome, email, justificativa?, app?}    -> {protocolo, token}
+ *                        app "hub" = pedido de acesso ao HUB dos apps (protocolo HUB-XXXXXXXX); sem app = Problemas Sistêmicos (PS-XXXXXXXX)
  *   POST /status         {protocolo, token}                                -> {status, motivo, atualizado_em}
  *   POST /push/inscrever {id, endpoint, p256dh, auth, mac, extra?}         -> 202   (extra: lista de servidores seguidos do app Sustentação)
  * Rotas do MAPI (Authorization: Bearer <MAPI_CHAVE>):
  *   GET  /admin/ping
- *   GET  /admin/novos                       pedidos ainda não buscados
+ *   GET  /admin/novos[?app=hub]             pedidos ainda não buscados. Sem `app`: os do Problemas Sistêmicos (nunca os do HUB);
+ *                                           com app=hub: só os do HUB (protocolo HUB-...). A separação é pelo prefixo do protocolo:
+ *                                           não precisa de coluna nova no D1.
  *   POST /admin/ack      {protocolos:[...]} confirma o recebimento e APAGA matrícula, nome, e-mail e justificativa daqui
  *   POST /admin/decisao  {protocolo, status, motivo?}   aprovado | recusado | revogado
  *   GET  /admin/push/novos                  inscrições de push ainda não buscadas
@@ -29,7 +32,8 @@
  * de push conhecido.
  */
 
-const VERSAO = "2.1.0";
+const VERSAO = "2.2.0";
+const PREFIXO_HUB = "HUB-";
 const STATUS_DECISAO = ["aprovado", "recusado", "revogado"];
 const MAX_CORPO = 4096;
 // serviços de push dos navegadores (sufixo do host); o MAPI confere de novo
@@ -142,10 +146,10 @@ function endpointPushOk(endpoint) {
   return PUSH_HOSTS.some((d) => host === d || host.endsWith("." + d));
 }
 
-function gerarProtocolo() {
+function gerarProtocolo(prefixo = "PS-") {
   const alfabeto = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";     // sem O, 0, I, 1
   const b = crypto.getRandomValues(new Uint8Array(8));
-  return "PS-" + [...b].map((x) => alfabeto[x % alfabeto.length]).join("");
+  return prefixo + [...b].map((x) => alfabeto[x % alfabeto.length]).join("");
 }
 
 function gerarToken() {
@@ -155,7 +159,10 @@ function gerarToken() {
 
 // ---------- rotas públicas ----------
 async function solicitar(request, env) {
-  const ped = validarPedido(await lerJson(request));
+  const corpo = await lerJson(request);
+  const app = limpar(corpo.app, 10).toLowerCase();
+  if (app && app !== "hub") throw new Erro(400, "App inválido.");
+  const ped = validarPedido(corpo);
   const origem = await origemHash(request, env);
   const desde = new Date(Date.now() - 3600 * 1000).toISOString();
 
@@ -166,7 +173,7 @@ async function solicitar(request, env) {
     throw new Erro(429, "Muitos pedidos agora. Tente novamente mais tarde.");
   }
 
-  const protocolo = gerarProtocolo();
+  const protocolo = gerarProtocolo(app === "hub" ? PREFIXO_HUB : "PS-");
   const token = gerarToken();
   const t = agora();
   await env.DB.prepare(
@@ -231,15 +238,22 @@ async function autenticarMapi(request, env) {
 
 async function adminPing(env) {
   const r = await env.DB.prepare(
-    "SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'novo' THEN 1 ELSE 0 END) AS novos FROM pedidos").first();
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN status = 'novo' AND protocolo NOT LIKE 'HUB-%' THEN 1 ELSE 0 END) AS novos,
+            SUM(CASE WHEN status = 'novo' AND protocolo LIKE 'HUB-%' THEN 1 ELSE 0 END) AS novos_hub
+     FROM pedidos`).first();
   const p = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_inscricoes").first();
-  return { ok: true, versao: VERSAO, agora: agora(), total: r?.total || 0, novos: r?.novos || 0, push_novas: p?.n || 0 };
+  return { ok: true, versao: VERSAO, agora: agora(), total: r?.total || 0, novos: r?.novos || 0,
+           novos_hub: r?.novos_hub || 0, push_novas: p?.n || 0 };
 }
 
-async function adminNovos(env) {
+async function adminNovos(env, url) {
+  // Cada app busca só os seus: o HUB pede app=hub; o Problemas Sistêmicos não manda nada e nunca recebe os do HUB.
+  const doHub = (url.searchParams.get("app") || "").toLowerCase() === "hub";
+  const filtro = doHub ? "protocolo LIKE 'HUB-%'" : "protocolo NOT LIKE 'HUB-%'";
   const r = await env.DB.prepare(
     `SELECT protocolo, matricula, nome, email, justificativa, criado_em FROM pedidos
-     WHERE status = 'novo' ORDER BY criado_em LIMIT 100`).all();
+     WHERE status = 'novo' AND ${filtro} ORDER BY criado_em LIMIT 100`).all();
   return { pedidos: r.results || [] };
 }
 
@@ -308,7 +322,7 @@ export async function handle(request, env) {
     if (pathname.startsWith("/admin/")) {
       await autenticarMapi(request, env);
       if (pathname === "/admin/ping" && request.method === "GET") return json(await adminPing(env));
-      if (pathname === "/admin/novos" && request.method === "GET") return json(await adminNovos(env));
+      if (pathname === "/admin/novos" && request.method === "GET") return json(await adminNovos(env, url));
       if (pathname === "/admin/ack" && request.method === "POST") return json(await adminAck(request, env));
       if (pathname === "/admin/decisao" && request.method === "POST") return json(await adminDecisao(request, env));
       if (pathname === "/admin/push/novos" && request.method === "GET") return json(await adminPushNovos(env));
